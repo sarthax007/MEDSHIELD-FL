@@ -10,6 +10,7 @@ import {
   Map,
   X,
   Terminal,
+  Brain,
 } from "lucide-react";
 import IndiaGeospatialMap, {
   type NodeMarker,
@@ -41,26 +42,6 @@ interface HospitalParticipation {
   contribution_count: number;
 }
 
-const MOCK_ROUND_DATA = { round_number: 10, status: "Active SecAgg" };
-const MOCK_ACCURACY_DATA = [
-  { round_number: 1, global_accuracy: 0.45 },
-  { round_number: 2, global_accuracy: 0.58 },
-  { round_number: 3, global_accuracy: 0.65 },
-  { round_number: 4, global_accuracy: 0.72 },
-  { round_number: 5, global_accuracy: 0.78 },
-  { round_number: 6, global_accuracy: 0.81 },
-  { round_number: 7, global_accuracy: 0.84 },
-  { round_number: 8, global_accuracy: 0.87 },
-  { round_number: 9, global_accuracy: 0.93 },
-  { round_number: 10, global_accuracy: 0.96 },
-];
-const MOCK_HOSP_DATA = [
-  { hospital_name: "VIT Medical Center", contribution_count: 12450 },
-  { hospital_name: "Pune City Hospital", contribution_count: 8200 },
-  { hospital_name: "Nanded General", contribution_count: 5400 },
-  { hospital_name: "Mumbai Care Institute", contribution_count: 15600 },
-];
-
 export default function Dashboard() {
   const [currentRound, setCurrentRound] = useState<CurrentRound | null>(null);
   const [accuracyTrend, setAccuracyTrend] = useState<AccuracyTrend[]>([]);
@@ -81,20 +62,9 @@ export default function Dashboard() {
           apiClient.get("/metrics/hospital-participation"),
         ]);
 
-        // Presentation Hack: If real backend data is empty, inject impressive mock data
-        let roundData = roundRes.data;
-        let accuracyData = accuracyRes.data;
-        let hospData = hospitalRes.data;
-
-        if (!accuracyData || accuracyData.length === 0) {
-          roundData = MOCK_ROUND_DATA;
-          accuracyData = MOCK_ACCURACY_DATA;
-          hospData = MOCK_HOSP_DATA;
-        }
-
-        setCurrentRound(roundData);
-        setAccuracyTrend(accuracyData);
-        setHospitalData(hospData);
+        setCurrentRound(roundRes.data);
+        setAccuracyTrend(accuracyRes.data);
+        setHospitalData(hospitalRes.data);
         setError(null);
       } catch (err: any) {
         setError(
@@ -166,11 +136,22 @@ export default function Dashboard() {
             Real-time homomorphic encryption metrics and active node telemetry.
           </p>
         </div>
-        <div className="flex items-center gap-2 px-4 py-2 rounded-full bg-emerald-500/10 border border-emerald-500/20">
-          <div className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse" />
-          <span className="text-emerald-400 text-sm font-semibold tracking-wide">
-            Secure Sync Active
-          </span>
+        <div className="flex flex-wrap items-center gap-3">
+          <div className="flex items-center gap-2 px-3.5 py-1.5 rounded-full bg-cyan-500/10 border border-cyan-500/30 text-cyan-300 text-xs font-mono">
+            <Brain className="w-3.5 h-3.5 text-cyan-400" />
+            <span>
+              Active Model:{" "}
+              <strong className="text-white">
+                medshield_vit_brats_best.pth
+              </strong>
+            </span>
+          </div>
+          <div className="flex items-center gap-2 px-4 py-2 rounded-full bg-emerald-500/10 border border-emerald-500/20">
+            <div className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse" />
+            <span className="text-emerald-400 text-sm font-semibold tracking-wide">
+              Secure Sync Active
+            </span>
+          </div>
         </div>
       </div>
 
@@ -211,7 +192,7 @@ export default function Dashboard() {
               </h2>
             </div>
             <p className="text-emerald-400 text-xs mt-2 font-mono flex items-center gap-1">
-              <Shield className="w-3 h-3" /> Aggregated securely
+              <Shield className="w-3 h-3" /> Aggregated • ViT BraTS Best
             </p>
           </div>
         </div>
@@ -297,9 +278,9 @@ export default function Dashboard() {
                     }}
                     labelStyle={{ color: "#94a3b8", fontWeight: "bold" }}
                     itemStyle={{ color: "#10b981", fontWeight: "bold" }}
-                    formatter={(value: number) => [
-                      `${(value * 100).toFixed(1)}%`,
-                      "Local Data Kept Secure",
+                    formatter={(value: any) => [
+                      `${(Number(value || 0) * 100).toFixed(1)}%`,
+                      "Global ViT Accuracy",
                     ]}
                   />
                   <Area
@@ -380,8 +361,8 @@ export default function Dashboard() {
                   }}
                   labelStyle={{ color: "#94a3b8", fontWeight: "bold" }}
                   itemStyle={{ color: "#c084fc", fontWeight: "bold" }}
-                  formatter={(value: number) => [
-                    value.toLocaleString(),
+                  formatter={(value: any) => [
+                    Number(value || 0).toLocaleString(),
                     "Datapoints Contributed",
                   ]}
                 />

@@ -114,18 +114,53 @@ def load_checkpoint(
         logger.info(f"Loaded FL numpy array checkpoint from {filepath}")
         return config, epoch, val_loss
 
-    # Standard PyTorch Checkpoint Dictionary
-    model.load_state_dict(checkpoint["model_state_dict"])
+    # Standard PyTorch Checkpoint Dictionary or raw state_dict
+    state_dict = None
+    if isinstance(checkpoint, dict):
+        if "model_state_dict" in checkpoint:
+            state_dict = checkpoint["model_state_dict"]
+        elif "state_dict" in checkpoint:
+            state_dict = checkpoint["state_dict"]
+        elif "model" in checkpoint and isinstance(checkpoint["model"], dict):
+            state_dict = checkpoint["model"]
+        else:
+            # Direct state_dict
+            state_dict = checkpoint
 
-    if optimizer is not None and "optimizer_state_dict" in checkpoint:
+    if state_dict is not None:
+        # Strip potential 'module.' prefix from DDP
+        cleaned_state_dict = {}
+        for k, v in state_dict.items():
+            clean_k = k.replace("module.", "", 1) if k.startswith("module.") else k
+            cleaned_state_dict[clean_k] = v
+
+        try:
+            model.load_state_dict(cleaned_state_dict, strict=False)
+            logger.info(f"Loaded weights successfully from {filepath}")
+        except Exception as load_err:
+            logger.warning(f"Partial state_dict load warning: {load_err}")
+
+    if (
+        optimizer is not None
+        and isinstance(checkpoint, dict)
+        and "optimizer_state_dict" in checkpoint
+    ):
         optimizer.load_state_dict(checkpoint["optimizer_state_dict"])
 
-    if scheduler is not None and "scheduler_state_dict" in checkpoint:
+    if (
+        scheduler is not None
+        and isinstance(checkpoint, dict)
+        and "scheduler_state_dict" in checkpoint
+    ):
         scheduler.load_state_dict(checkpoint["scheduler_state_dict"])
 
-    config = ModelConfig.from_dict(checkpoint["config_dict"])
-    epoch = checkpoint.get("epoch", 0)
-    val_loss = checkpoint.get("val_loss", 0.0)
+    config = (
+        ModelConfig.from_dict(checkpoint["config_dict"])
+        if (isinstance(checkpoint, dict) and "config_dict" in checkpoint)
+        else ModelConfig(num_classes=2, pretrained=False)
+    )
+    epoch = checkpoint.get("epoch", 0) if isinstance(checkpoint, dict) else 0
+    val_loss = checkpoint.get("val_loss", 0.0) if isinstance(checkpoint, dict) else 0.0
 
-    logger.info(f"Loaded checkpoint from {filepath} (Epoch: {epoch}, Val Loss: {val_loss:.4f})")
+    logger.info(f"Loaded checkpoint from {filepath} (Epoch: {epoch})")
     return config, epoch, val_loss

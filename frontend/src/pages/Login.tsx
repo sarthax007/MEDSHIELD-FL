@@ -27,12 +27,18 @@ export default function Login() {
         },
       });
 
-      // Based on our FastAPI response model
       const { access_token } = response.data;
 
-      // In a real app, you might decode the JWT here to get the role/username,
-      // or fetch the current user profile. For now, we simulate.
-      login(access_token, username, "admin");
+      // Temporarily set the token so the next request succeeds
+      apiClient.defaults.headers.common["Authorization"] =
+        `Bearer ${access_token}`;
+
+      const meResponse = await apiClient.get("/auth/me", {
+        headers: { Authorization: `Bearer ${access_token}` },
+      });
+      const realRole = meResponse.data.role;
+
+      login(access_token, username, realRole);
     } catch (err: any) {
       if (err.response && err.response.status === 401) {
         setError("Invalid username or password");
@@ -118,6 +124,30 @@ export default function Login() {
             {isLoading ? "Authenticating..." : "Secure Login"}
           </button>
         </form>
+
+        {/* Quick Login Helpers */}
+        <div className="mt-6 flex gap-3">
+          <button
+            type="button"
+            onClick={() => {
+              setUsername("admin1");
+              setPassword("password123");
+            }}
+            className="flex-1 py-2 text-xs font-semibold text-purple-300 bg-purple-900/30 border border-purple-500/30 rounded-lg hover:bg-purple-800/50 transition-colors"
+          >
+            Quick Fill: Admin
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              setUsername("doctor_alice");
+              setPassword("password123");
+            }}
+            className="flex-1 py-2 text-xs font-semibold text-cyan-300 bg-cyan-900/30 border border-cyan-500/30 rounded-lg hover:bg-cyan-800/50 transition-colors"
+          >
+            Quick Fill: Doctor
+          </button>
+        </div>
 
         <div className="mt-8 text-center border-t border-slate-800/50 pt-6">
           <p className="text-xs text-slate-500">

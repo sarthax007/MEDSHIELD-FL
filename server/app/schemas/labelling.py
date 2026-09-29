@@ -7,6 +7,7 @@ class QueueItem(BaseModel):
     local_image_ref: str
     uncertainty_score: float
     model_prediction: int
+    image_url: str | None = None
 
     model_config = ConfigDict(from_attributes=True)
 

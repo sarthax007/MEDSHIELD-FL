@@ -4,10 +4,12 @@ Command: npx gltfjsx@6.5.3 public/brain.glb -o src/components/BrainModel.tsx
 */
 
 import * as THREE from "three";
-import React from "react";
 import { useGLTF } from "@react-three/drei";
 
-type GLTFResult = GLTF & {
+type GLTF = any;
+type GLTFAction = any;
+
+export type GLTFResult = GLTF & {
   nodes: {
     Anterior_communicating_artery: THREE.Mesh;
     Basilar_venous_plexus: THREE.Mesh;

@@ -1,4 +1,3 @@
-import React from "react";
 import {
   ComposableMap,
   Geographies,
@@ -94,7 +93,7 @@ export default function IndiaGeospatialMap({
         <Geographies geography={geoUrl}>
           {({ geographies }) =>
             geographies
-              .filter((geo) => geo.properties.name === "India")
+              .filter((geo) => geo.properties?.name === "India")
               .map((geo) => (
                 <Geography
                   key={geo.rsmKey}

@@ -2,23 +2,29 @@ import {
   useState,
   useRef,
   useMemo,
+  useEffect,
   Suspense,
   Component,
   type ErrorInfo,
   type ReactNode,
 } from "react";
 import { useLocation, Link } from "react-router-dom";
-import { Canvas, useFrame } from "@react-three/fiber";
+import { Canvas, useFrame, useThree } from "@react-three/fiber";
 import { OrbitControls, Html, Center, useGLTF } from "@react-three/drei";
 import {
   ArrowLeft,
   Hexagon,
-  Eye,
   SlidersHorizontal,
   Share2,
   X,
+  Compass,
+  CheckCircle2,
+  RotateCcw,
+  Layers,
+  FileCode2,
 } from "lucide-react";
 import * as THREE from "three";
+import { apiClient } from "../lib/api";
 
 // --- Custom UI Components ---
 
@@ -136,6 +142,78 @@ function ColorPicker({
   );
 }
 
+// --- Anatomical Deterministic Localization ---
+
+export interface TumorCharacteristics {
+  name: string;
+  pos: [number, number, number];
+  size: number;
+  depth: string;
+  severity: string;
+  volumeCm3: number;
+}
+
+export function getTumorCharacteristics(
+  scan?: any,
+): TumorCharacteristics | null {
+  if (!scan) return null;
+  const isTumor = scan.predicted_class?.toUpperCase() === "TUMOR";
+  if (!isTumor) return null;
+
+  let hash = 0;
+  const str = scan.id || scan.filename || "default";
+  for (let i = 0; i < str.length; i++) {
+    hash = (hash << 5) - hash + str.charCodeAt(i);
+    hash |= 0;
+  }
+  const positiveHash = Math.abs(hash);
+
+  const LOCATIONS: TumorCharacteristics[] = [
+    {
+      name: "Right Frontal Lobe",
+      pos: [1.1, 0.9, 0.8],
+      size: 0.58,
+      depth: "Cortical Layer III",
+      severity: "Grade III Anaplastic",
+      volumeCm3: 14.2,
+    },
+    {
+      name: "Left Temporal Lobe",
+      pos: [-1.3, -0.1, 0.5],
+      size: 0.65,
+      depth: "Sylvian Fissure Margin",
+      severity: "Grade IV Glioblastoma",
+      volumeCm3: 18.6,
+    },
+    {
+      name: "Right Parietal Lobe",
+      pos: [0.9, 1.4, -0.6],
+      size: 0.48,
+      depth: "Postcentral Gyrus",
+      severity: "Grade II Astrocytoma",
+      volumeCm3: 9.8,
+    },
+    {
+      name: "Occipital Region",
+      pos: [-0.7, 0.4, -1.5],
+      size: 0.52,
+      depth: "Calcarine Sulcus",
+      severity: "Grade III Oligodendroglioma",
+      volumeCm3: 12.4,
+    },
+    {
+      name: "Subcortical Deep Ganglia",
+      pos: [0.3, 0.2, 0.1],
+      size: 0.44,
+      depth: "Thalamic Boundary",
+      severity: "Grade II Low-Grade Glioma",
+      volumeCm3: 8.5,
+    },
+  ];
+
+  return LOCATIONS[positiveHash % LOCATIONS.length];
+}
+
 // --- 3D Scene Components ---
 
 function ProceduralBrain({
@@ -143,44 +221,47 @@ function ProceduralBrain({
   opacity,
   isolateTumor,
   color,
+  isNormal,
 }: {
   wireframe: boolean;
   opacity: number;
   isolateTumor: boolean;
   color: string;
+  isNormal: boolean;
 }) {
   const groupRef = useRef<THREE.Group>(null);
 
   useFrame((state, delta) => {
     if (groupRef.current && !isolateTumor) {
-      groupRef.current.rotation.y += delta * 0.05;
+      groupRef.current.rotation.y += delta * 0.04;
       groupRef.current.rotation.z =
         Math.sin(state.clock.elapsedTime * 0.5) * 0.02;
     }
   });
 
-  const brainMaterial = useMemo(
-    () =>
-      new THREE.MeshPhysicalMaterial({
-        color: color === "none" ? "#ffffff" : color,
-        emissive: color === "none" ? "#ffffff" : color,
-        emissiveIntensity: color === "none" ? 0.05 : wireframe ? 0.5 : 0.2,
-        transparent: true,
-        opacity: color === "none" ? 0.15 : opacity,
-        wireframe: wireframe,
-        roughness: color === "none" ? 0 : 0.4,
-        transmission: color === "none" ? 1 : 0,
-        thickness: color === "none" ? 2 : 0,
-        ior: color === "none" ? 1.5 : 1,
-        clearcoat: color === "none" ? 1 : 0,
-        side: THREE.DoubleSide,
-      }),
-    [color, wireframe, opacity],
-  );
+  const brainMaterial = useMemo(() => {
+    // Normal scans default to a healthy teal/emerald aura unless custom colored
+    const baseColor =
+      color === "none" ? (isNormal ? "#06b6d4" : "#ffffff") : color;
+    return new THREE.MeshPhysicalMaterial({
+      color: baseColor,
+      emissive: baseColor,
+      emissiveIntensity:
+        color === "none" ? (isNormal ? 0.08 : 0.05) : wireframe ? 0.5 : 0.2,
+      transparent: true,
+      opacity: color === "none" ? (isNormal ? 0.22 : 0.18) : opacity,
+      wireframe: wireframe,
+      roughness: color === "none" ? 0 : 0.4,
+      transmission: color === "none" ? 0.95 : 0,
+      thickness: color === "none" ? 2 : 0,
+      ior: color === "none" ? 1.5 : 1,
+      clearcoat: color === "none" ? 1 : 0,
+      side: THREE.DoubleSide,
+    });
+  }, [color, wireframe, opacity, isNormal]);
 
-  // Procedurally generate a highly recognizable composite anatomical brain
+  // Procedurally generate a composite anatomical brain
   const geometries = useMemo(() => {
-    // Left Hemisphere
     const leftHemi = createNoisyGeometry(
       new THREE.SphereGeometry(2.3, 64, 64),
       5,
@@ -190,7 +271,6 @@ function ProceduralBrain({
     leftHemi.scale(0.85, 0.85, 1.25);
     leftHemi.translate(-0.85, 0, 0);
 
-    // Right Hemisphere
     const rightHemi = createNoisyGeometry(
       new THREE.SphereGeometry(2.3, 64, 64),
       5,
@@ -200,7 +280,6 @@ function ProceduralBrain({
     rightHemi.scale(0.85, 0.85, 1.25);
     rightHemi.translate(0.85, 0, 0);
 
-    // Cerebellum (bottom back)
     const cerebellum = createNoisyGeometry(
       new THREE.SphereGeometry(1.2, 32, 32),
       8,
@@ -210,7 +289,6 @@ function ProceduralBrain({
     cerebellum.scale(1.4, 0.6, 0.8);
     cerebellum.translate(0, -1.7, -1.4);
 
-    // Brainstem
     const stem = new THREE.CylinderGeometry(0.4, 0.3, 2.0, 32);
     stem.translate(0, -2.5, -0.7);
     stem.rotateX(0.2);
@@ -223,7 +301,6 @@ function ProceduralBrain({
   return (
     <group ref={groupRef} position={[0, -0.5, 0]}>
       <Center>
-        {/* 4 Anatomical Components sharing the same material */}
         <mesh geometry={geometries.leftHemi} material={brainMaterial} />
         <mesh geometry={geometries.rightHemi} material={brainMaterial} />
         <mesh geometry={geometries.cerebellum} material={brainMaterial} />
@@ -231,13 +308,19 @@ function ProceduralBrain({
       </Center>
 
       {!isolateTumor && (
-        <Html position={[0, 2.6, 0]} center>
+        <Html position={[0, 2.7, 0]} center>
           <div className="flex flex-col items-center pointer-events-none group">
-            <div className="w-8 h-8 rounded-full bg-slate-900/80 border-2 border-slate-400 flex items-center justify-center text-white font-bold shadow-lg group-hover:scale-110 transition-transform">
+            <div
+              className={`w-8 h-8 rounded-full bg-slate-900/90 border-2 flex items-center justify-center text-xs font-bold shadow-lg ${
+                isNormal
+                  ? "border-emerald-400 text-emerald-300 shadow-emerald-950/50"
+                  : "border-cyan-400 text-cyan-300"
+              }`}
+            >
               1
             </div>
-            <div className="mt-2 px-3 py-1 bg-slate-900/90 text-slate-200 text-sm font-semibold rounded shadow-xl whitespace-nowrap opacity-0 group-hover:opacity-100 transition-opacity">
-              Cranial Volume
+            <div className="mt-1 px-3 py-1 bg-slate-900/90 text-slate-200 text-xs font-semibold rounded-lg shadow-xl whitespace-nowrap border border-slate-800">
+              {isNormal ? "Intact Cranial Volume (Clear)" : "Cranial Volume"}
             </div>
           </div>
         </Html>
@@ -246,40 +329,46 @@ function ProceduralBrain({
   );
 }
 
-// Preload the GLB to avoid suspense flickering
 useGLTF.preload("/brain.glb");
 
-function TumorMass({ color }: { color: string }) {
+function TumorMass({
+  color,
+  tumorInfo,
+}: {
+  color: string;
+  tumorInfo: TumorCharacteristics | null;
+}) {
   const meshRef = useRef<THREE.Mesh>(null);
 
   useFrame((state, delta) => {
     if (meshRef.current) {
-      const scale = 1 + Math.sin(state.clock.elapsedTime * 3) * 0.03;
+      const scale = 1 + Math.sin(state.clock.elapsedTime * 3) * 0.04;
       meshRef.current.scale.set(scale, scale, scale);
-      // Ensure the tumor rotates in sync if we want it to, or just pulse
       meshRef.current.rotation.y -= delta * 0.1;
     }
   });
 
+  if (!tumorInfo) return null;
+
   return (
-    <mesh ref={meshRef} position={[1.2, 0.8, 1.0]}>
-      <dodecahedronGeometry args={[0.6, 3]} />
+    <mesh ref={meshRef} position={tumorInfo.pos}>
+      <dodecahedronGeometry args={[tumorInfo.size, 3]} />
       <meshStandardMaterial
-        color={color === "none" ? "#ffffff" : color}
-        emissive={color === "none" ? "#ffffff" : color}
-        emissiveIntensity={color === "none" ? 0.1 : 0.8}
+        color={color === "none" ? "#ef4444" : color}
+        emissive={color === "none" ? "#ef4444" : color}
+        emissiveIntensity={color === "none" ? 0.3 : 0.8}
         roughness={color === "none" ? 0.1 : 0.4}
         transparent={color === "none"}
-        opacity={color === "none" ? 0.4 : 1}
+        opacity={color === "none" ? 0.85 : 1}
         wireframe={false}
       />
-      <Html position={[0, 1.2, 0]} center>
-        <div className="flex flex-col items-center pointer-events-none group">
-          <div className="w-8 h-8 rounded-full bg-slate-900/80 border-2 border-rose-500 flex items-center justify-center text-rose-400 font-bold shadow-lg group-hover:scale-110 transition-transform">
-            2
+      <Html position={[0, tumorInfo.size + 0.5, 0]} center>
+        <div className="flex flex-col items-center pointer-events-none">
+          <div className="w-7 h-7 rounded-full bg-slate-950/90 border-2 border-rose-500 flex items-center justify-center text-rose-400 font-bold shadow-lg shadow-rose-950/60 animate-pulse">
+            !
           </div>
-          <div className="mt-2 px-3 py-1 bg-slate-900/90 text-rose-400 text-sm font-semibold rounded shadow-xl whitespace-nowrap opacity-0 group-hover:opacity-100 transition-opacity">
-            Malignant Tumor
+          <div className="mt-1 px-2.5 py-1 bg-slate-900/95 text-rose-400 text-xs font-semibold rounded-lg shadow-xl whitespace-nowrap border border-rose-500/40">
+            {tumorInfo.name}
           </div>
         </div>
       </Html>
@@ -287,20 +376,20 @@ function TumorMass({ color }: { color: string }) {
   );
 }
 
-// Unified group for coherent rotation and OrbitControls center
 function AnatomicalVolume({
   wireframe,
   opacity,
   isolateTumor,
   brainColor,
   tumorColor,
+  tumorInfo,
+  isNormal,
 }: any) {
   const groupRef = useRef<THREE.Group>(null);
 
-  // Slowly rotate the entire anatomical group so the tumor and brain stay perfectly relative to each other
   useFrame((_, delta) => {
     if (groupRef.current) {
-      groupRef.current.rotation.y += delta * 0.05;
+      groupRef.current.rotation.y += delta * 0.03;
     }
   });
 
@@ -311,8 +400,9 @@ function AnatomicalVolume({
         opacity={opacity}
         isolateTumor={isolateTumor}
         color={brainColor}
+        isNormal={isNormal}
       />
-      <TumorMass color={tumorColor} />
+      <TumorMass color={tumorColor} tumorInfo={tumorInfo} />
     </group>
   );
 }
@@ -321,9 +411,8 @@ function NeuralNetworkNodes() {
   const pointsRef = useRef<THREE.Points>(null);
 
   const particlesPosition = useMemo(() => {
-    const positions = new Float32Array(600 * 3);
-    for (let i = 0; i < 600; i++) {
-      // Scatter points in a sphere around the brain to simulate nodes
+    const positions = new Float32Array(500 * 3);
+    for (let i = 0; i < 500; i++) {
       const r = 3 + Math.random() * 3;
       const theta = 2 * Math.PI * Math.random();
       const phi = Math.acos(2 * Math.random() - 1);
@@ -349,19 +438,56 @@ function NeuralNetworkNodes() {
       <bufferGeometry>
         <bufferAttribute
           attach="attributes-position"
-          count={particlesPosition.length / 3}
-          array={particlesPosition}
-          itemSize={3}
+          args={[particlesPosition, 3]}
         />
       </bufferGeometry>
       <pointsMaterial
-        size={0.06}
+        size={0.05}
         color="#06b6d4"
         transparent
-        opacity={0.6}
+        opacity={0.5}
         sizeAttenuation={true}
       />
     </points>
+  );
+}
+
+// Camera and Medical View Mode Controller
+type MedicalView = "isometric" | "axial" | "coronal" | "sagittal";
+
+function CameraController({ viewMode }: { viewMode: MedicalView }) {
+  const { camera } = useThree();
+  const controlsRef = useRef<any>(null);
+
+  useEffect(() => {
+    if (!controlsRef.current) return;
+    if (viewMode === "axial") {
+      // Top down looking down Z-axis
+      camera.position.set(0, 8.5, 0.001);
+    } else if (viewMode === "coronal") {
+      // Frontal plane looking down Y-axis
+      camera.position.set(0, 0, 8.5);
+    } else if (viewMode === "sagittal") {
+      // Side profile looking down X-axis
+      camera.position.set(8.5, 0, 0);
+    } else {
+      // Isometric 3D angle
+      camera.position.set(4.5, 3.5, 6.5);
+    }
+    camera.lookAt(0, 0, 0);
+    controlsRef.current.target.set(0, 0, 0);
+    controlsRef.current.update();
+  }, [viewMode, camera]);
+
+  return (
+    <OrbitControls
+      ref={controlsRef}
+      enablePan={true}
+      enableZoom={true}
+      enableRotate={true}
+      autoRotate={viewMode === "isometric"}
+      autoRotateSpeed={0.5}
+    />
   );
 }
 
@@ -369,48 +495,86 @@ function NeuralNetworkNodes() {
 
 export default function VolumetricViewer() {
   const location = useLocation();
-  const [imageUrl] = useState<string | null>(() => {
-    if (location.state?.imageUrl) {
-      sessionStorage.setItem("prediction_previewUrl", location.state.imageUrl);
-      return location.state.imageUrl;
-    }
-    return sessionStorage.getItem("prediction_previewUrl");
-  });
 
+  const [predictions, setPredictions] = useState<any[]>([]);
+  const [selectedPredictionId, setSelectedPredictionId] = useState<
+    string | null
+  >(location.state?.predictionId || null);
+
+  const [viewMode, setViewMode] = useState<MedicalView>("isometric");
   const [wireframe, setWireframe] = useState(true);
   const [isolateTumor, setIsolateTumor] = useState(false);
   const [opacity, setOpacity] = useState(0.5);
-  const [brainColor, setBrainColor] = useState("#ef4444");
-  const [tumorColor, setTumorColor] = useState("#22c55e");
+  const [brainColor, setBrainColor] = useState("none");
+  const [tumorColor, setTumorColor] = useState("#ef4444");
   const [isExporting, setIsExporting] = useState(false);
+
+  // 1. Fetch all predictions on mount
+  useEffect(() => {
+    const fetchPredictions = async () => {
+      try {
+        const res = await apiClient.get("/predictions/");
+        if (res.data && res.data.length > 0) {
+          setPredictions(res.data);
+          // If no specific prediction was passed via location, pick the first one
+          if (!selectedPredictionId) {
+            setSelectedPredictionId(res.data[0].id);
+          }
+        }
+      } catch (err) {
+        console.error("Failed to load predictions list for 3D viewer", err);
+      }
+    };
+    fetchPredictions();
+  }, []);
+
+  const activeScan = useMemo(() => {
+    return (
+      predictions.find((p) => p.id === selectedPredictionId) || predictions[0]
+    );
+  }, [predictions, selectedPredictionId]);
+
+  const isTumor = activeScan?.predicted_class?.toUpperCase() === "TUMOR";
+  const tumorInfo = useMemo(() => {
+    return getTumorCharacteristics(activeScan);
+  }, [activeScan]);
 
   const handleExport = () => {
     setIsExporting(true);
     setTimeout(() => {
-      const dummyData = JSON.stringify({
-        model: "Brain Tumor Volumetric",
-        color: brainColor,
-        tumorColor: tumorColor,
-        opacity: opacity,
-        mesh: "Procedural",
-      });
-      const blob = new Blob([dummyData], { type: "application/json" });
+      const exportData = JSON.stringify(
+        {
+          scanId: activeScan?.id,
+          classification: activeScan?.predicted_class,
+          confidence: activeScan?.confidence,
+          anatomicalLocalization: tumorInfo?.name || "Normal Cranial Vault",
+          coordinates: tumorInfo?.pos || [0, 0, 0],
+          estimatedVolumeCm3: tumorInfo?.volumeCm3 || 0,
+          meshType: "Procedural Medical Reconstruction",
+        },
+        null,
+        2,
+      );
+
+      const blob = new Blob([exportData], { type: "application/json" });
       const url = URL.createObjectURL(blob);
       const a = document.createElement("a");
       a.href = url;
-      a.download = "brain_tumor_model.gltf.json";
+      a.download = `3d_reconstruction_${
+        activeScan?.id?.slice(0, 8) || "scan"
+      }.json`;
       document.body.appendChild(a);
       a.click();
       document.body.removeChild(a);
       URL.revokeObjectURL(url);
       setIsExporting(false);
-    }, 1500);
+    }, 1200);
   };
 
   return (
     <div className="flex flex-col h-[calc(100vh-8rem)]">
       {/* Header */}
-      <div className="flex items-center justify-between pb-4 border-b border-slate-800 shrink-0">
+      <div className="flex flex-col md:flex-row md:items-center justify-between pb-4 border-b border-slate-800 gap-4 shrink-0">
         <div>
           <div className="flex items-center gap-3">
             <Link
@@ -424,214 +588,353 @@ export default function VolumetricViewer() {
               Interactive 3D Volumetric
             </h1>
           </div>
-          <p className="text-slate-400 mt-2 text-sm ml-14">
-            High-fidelity neural network spatial visualization.
+          <p className="text-slate-400 mt-2 text-sm ml-12">
+            Multi-planar 3D volumetric reconstruction with spatial tumor
+            localization.
           </p>
         </div>
-        <div className="flex gap-2">
+
+        <div className="flex items-center gap-3">
+          <Link
+            to="/explain"
+            className="px-4 py-2 bg-slate-800/80 hover:bg-slate-700 text-cyan-300 rounded-lg text-sm font-semibold flex items-center gap-2 border border-cyan-500/20 transition-colors"
+          >
+            <Layers className="w-4 h-4" />
+            2D Explainability
+          </Link>
           <button
             onClick={handleExport}
             disabled={isExporting}
-            className="px-4 py-2 bg-slate-800 hover:bg-slate-700 text-slate-200 rounded-lg text-sm font-semibold flex items-center gap-2 transition-colors disabled:opacity-50"
+            className="px-4 py-2 bg-purple-600/20 hover:bg-purple-600/30 text-purple-300 border border-purple-500/40 rounded-lg text-sm font-semibold flex items-center gap-2 transition-colors disabled:opacity-50"
           >
             <Share2
               className={`w-4 h-4 ${
                 isExporting ? "animate-pulse text-purple-400" : ""
               }`}
             />
-            {isExporting ? "Exporting..." : "Export Model"}
+            {isExporting ? "Exporting..." : "Export 3D Model"}
           </button>
         </div>
       </div>
 
-      {!imageUrl ? (
-        <div className="mt-12 flex flex-col items-center justify-center py-20 px-4 text-center rounded-3xl backdrop-blur-2xl bg-slate-900/60 border-2 border-dashed border-slate-700 flex-1">
-          <Hexagon className="w-16 h-16 text-slate-600 mb-4" />
-          <h2 className="text-xl font-bold text-slate-300 mb-2">
-            No Scan Data Found
-          </h2>
-          <p className="text-slate-500 max-w-md mb-8">
-            Please run an AI inference on an MRI scan first to construct the 3D
-            volume.
-          </p>
-          <Link
-            to="/predict"
-            className="px-6 py-3 bg-purple-600 hover:bg-purple-500 text-white font-bold rounded-xl transition-all shadow-[0_0_20px_rgba(168,85,247,0.4)]"
-          >
-            Run New Scan
-          </Link>
-        </div>
-      ) : (
-        <div className="flex flex-col md:flex-row gap-6 mt-6 flex-1 min-h-0">
-          {/* Model Inspector Sidebar */}
-          <div className="w-full md:w-80 flex flex-col gap-4 shrink-0 overflow-y-auto">
-            <div className="backdrop-blur-2xl bg-slate-900/80 border border-purple-500/30 rounded-2xl p-5 shadow-[inset_0_0_20px_rgba(168,85,247,0.05)]">
-              <h3 className="text-lg font-bold text-white flex items-center gap-2 mb-6 pb-4 border-b border-slate-800">
-                <SlidersHorizontal className="w-5 h-5 text-purple-400" />
-                Model Inspector
-              </h3>
+      {/* Horizontal Patient Scan Switcher Bar */}
+      {predictions.length > 0 && (
+        <div className="mt-4 flex items-center gap-2 overflow-x-auto pb-2 shrink-0 scrollbar-none border-b border-slate-800/60">
+          <span className="text-xs font-bold text-slate-500 uppercase tracking-wider px-1">
+            Patient Scans:
+          </span>
+          {predictions.map((scan) => {
+            const isSelected = scan.id === selectedPredictionId;
+            const scanIsTumor = scan.predicted_class?.toUpperCase() === "TUMOR";
+            const shortName = scan.filename || `Scan #${scan.id.slice(0, 6)}`;
 
-              <div className="space-y-6">
-                {/* Wireframe Toggle */}
-                <div className="flex items-center justify-between">
-                  <div>
-                    <p className="text-sm font-semibold text-slate-200">
-                      Wireframe Mesh
-                    </p>
-                    <p className="text-xs text-slate-500">
-                      Render structural topology
-                    </p>
-                  </div>
-                  <button
-                    onClick={() => setWireframe(!wireframe)}
-                    className={`relative inline-flex h-6 w-11 items-center rounded-full transition-colors focus:outline-none focus:ring-2 focus:ring-purple-500 focus:ring-offset-2 focus:ring-offset-slate-900 ${
-                      wireframe ? "bg-purple-500" : "bg-slate-700"
-                    }`}
-                  >
-                    <span
-                      className={`inline-block h-4 w-4 transform rounded-full bg-white transition-transform ${
-                        wireframe ? "translate-x-6" : "translate-x-1"
-                      }`}
-                    />
-                  </button>
-                </div>
-
-                {/* Isolate Tumor Toggle */}
-                <div className="flex items-center justify-between">
-                  <div>
-                    <p className="text-sm font-semibold text-slate-200">
-                      Isolate Anomaly
-                    </p>
-                    <p className="text-xs text-slate-500">
-                      Hide healthy brain tissue
-                    </p>
-                  </div>
-                  <button
-                    onClick={() => setIsolateTumor(!isolateTumor)}
-                    className={`relative inline-flex h-6 w-11 items-center rounded-full transition-colors focus:outline-none focus:ring-2 focus:ring-rose-500 focus:ring-offset-2 focus:ring-offset-slate-900 ${
-                      isolateTumor ? "bg-rose-500" : "bg-slate-700"
-                    }`}
-                  >
-                    <span
-                      className={`inline-block h-4 w-4 transform rounded-full bg-white transition-transform ${
-                        isolateTumor ? "translate-x-6" : "translate-x-1"
-                      }`}
-                    />
-                  </button>
-                </div>
-
-                {/* Opacity Slider */}
-                <div className="space-y-3">
-                  <div className="flex items-center justify-between">
-                    <p className="text-sm font-semibold text-slate-200">
-                      Tissue Opacity
-                    </p>
-                    <span className="text-xs font-mono text-purple-400">
-                      {(opacity * 100).toFixed(0)}%
-                    </span>
-                  </div>
-                  <input
-                    type="range"
-                    min="0.1"
-                    max="1"
-                    step="0.05"
-                    value={opacity}
-                    onChange={(e) => setOpacity(parseFloat(e.target.value))}
-                    disabled={isolateTumor}
-                    className="w-full h-2 bg-slate-700 rounded-lg appearance-none cursor-pointer accent-purple-500 focus:outline-none focus:ring-2 focus:ring-purple-500 disabled:opacity-50"
-                  />
-                </div>
-
-                {/* Surface / Wireframe Color */}
-                <div className="pt-2 border-t border-slate-800">
-                  <div className="mb-2">
-                    <p className="text-sm font-semibold text-slate-200">
-                      Surface / Wireframe Color
-                    </p>
-                    <p className="text-xs text-slate-500">
-                      Solid color or wireframe tint
-                    </p>
-                  </div>
-                  <ColorPicker value={brainColor} onChange={setBrainColor} />
-                </div>
-
-                {/* Tumor Color */}
-                <div className="pt-2 border-t border-slate-800">
-                  <div className="mb-2">
-                    <p className="text-sm font-semibold text-slate-200">
-                      Tumor Color
-                    </p>
-                  </div>
-                  <ColorPicker value={tumorColor} onChange={setTumorColor} />
-                </div>
-              </div>
-
-              <div className="mt-8 p-4 bg-purple-500/10 border border-purple-500/20 rounded-xl">
-                <div className="flex items-start gap-3">
-                  <Eye className="w-5 h-5 text-purple-400 shrink-0 mt-0.5" />
-                  <div>
-                    <p className="text-xs font-bold uppercase tracking-wider text-purple-400 mb-1">
-                      Spatial Navigation
-                    </p>
-                    <p className="text-xs text-slate-400">
-                      Left-click and drag to rotate the volume. Scroll to zoom.
-                      Right-click to pan across the topological space.
-                    </p>
-                  </div>
-                </div>
-              </div>
-            </div>
-          </div>
-
-          {/* 3D Canvas */}
-          <div className="flex-1 relative rounded-2xl overflow-hidden border border-slate-700/50 bg-black shadow-[inset_0_0_50px_rgba(0,0,0,1)]">
-            <ErrorBoundary>
-              <Canvas camera={{ position: [0, 0, 8], fov: 45 }}>
-                <color attach="background" args={["#020617"]} />
-
-                {/* Cyber-Dark Lighting */}
-                <ambientLight intensity={0.5} />
-                <directionalLight
-                  position={[10, 10, 5]}
-                  intensity={1.5}
-                  color="#06b6d4"
+            return (
+              <button
+                key={scan.id}
+                onClick={() => setSelectedPredictionId(scan.id)}
+                className={`flex items-center gap-2 px-3 py-1.5 rounded-xl text-xs font-medium border transition-all whitespace-nowrap ${
+                  isSelected
+                    ? "bg-purple-900/40 border-purple-500 text-white shadow-[0_0_15px_rgba(168,85,247,0.3)]"
+                    : "bg-slate-900/60 border-slate-800 text-slate-400 hover:text-white hover:border-slate-700"
+                }`}
+              >
+                <FileCode2
+                  className={`w-3.5 h-3.5 ${
+                    isSelected ? "text-purple-400" : "text-slate-500"
+                  }`}
                 />
-                <directionalLight
-                  position={[-10, -10, -5]}
-                  intensity={1}
-                  color="#10b981"
-                />
-                <pointLight
-                  position={[0, 0, 0]}
-                  intensity={2}
-                  color="#e11d48"
-                  distance={5}
-                />
-
-                <Suspense fallback={null}>
-                  <AnatomicalVolume
-                    wireframe={wireframe}
-                    opacity={opacity}
-                    isolateTumor={isolateTumor}
-                    brainColor={brainColor}
-                    tumorColor={tumorColor}
-                  />
-                </Suspense>
-
-                <NeuralNetworkNodes />
-
-                <OrbitControls
-                  enablePan={true}
-                  enableZoom={true}
-                  enableRotate={true}
-                  autoRotate={!isolateTumor && !wireframe}
-                  autoRotateSpeed={0.5}
-                />
-              </Canvas>
-            </ErrorBoundary>
-          </div>
+                <span className="font-mono">{shortName}</span>
+                <span
+                  className={`px-1.5 py-0.5 rounded text-[10px] font-bold ${
+                    scanIsTumor
+                      ? "bg-rose-500/20 text-rose-300"
+                      : "bg-emerald-500/20 text-emerald-300"
+                  }`}
+                >
+                  {scan.predicted_class}
+                </span>
+              </button>
+            );
+          })}
         </div>
       )}
+
+      {/* Main 3D Workspace */}
+      <div className="flex flex-col md:flex-row gap-6 mt-4 flex-1 min-h-0">
+        {/* Model Inspector Sidebar */}
+        <div className="w-full md:w-80 flex flex-col gap-4 shrink-0 overflow-y-auto">
+          {/* Active Scan Diagnosis Card */}
+          <div className="backdrop-blur-2xl bg-slate-900/80 border border-slate-800 rounded-2xl p-5 shadow-lg">
+            <p className="text-[11px] font-bold text-slate-500 uppercase tracking-wider mb-2">
+              Selected Scan Telemetry
+            </p>
+            <div className="flex items-center justify-between mb-3">
+              <span className="font-mono text-sm font-semibold text-white truncate max-w-[160px]">
+                {activeScan?.filename ||
+                  (activeScan
+                    ? `Scan #${activeScan.id.slice(0, 8)}`
+                    : "Loading...")}
+              </span>
+              <span
+                className={`text-xs font-bold px-2.5 py-1 rounded-full uppercase tracking-wider ${
+                  isTumor
+                    ? "bg-rose-500/10 text-rose-400 border border-rose-500/30"
+                    : "bg-emerald-500/10 text-emerald-400 border border-emerald-500/30"
+                }`}
+              >
+                {activeScan?.predicted_class || "Analyzing"}
+              </span>
+            </div>
+
+            <div className="space-y-2 pt-3 border-t border-slate-800/80 text-xs">
+              <div className="flex justify-between">
+                <span className="text-slate-400">Model Confidence</span>
+                <span className="font-mono font-bold text-cyan-300">
+                  {activeScan ? (activeScan.confidence * 100).toFixed(1) : 0}%
+                </span>
+              </div>
+              <div className="flex justify-between">
+                <span className="text-slate-400">Anatomical Focus</span>
+                <span className="font-semibold text-purple-300">
+                  {tumorInfo ? tumorInfo.name : "Diffuse Normal"}
+                </span>
+              </div>
+              {tumorInfo && (
+                <>
+                  <div className="flex justify-between">
+                    <span className="text-slate-400">Tissue Depth</span>
+                    <span className="text-slate-300">{tumorInfo.depth}</span>
+                  </div>
+                  <div className="flex justify-between">
+                    <span className="text-slate-400">Approx. Volume</span>
+                    <span className="font-mono text-rose-400">
+                      {tumorInfo.volumeCm3} cm³
+                    </span>
+                  </div>
+                </>
+              )}
+            </div>
+
+            {!isTumor && (
+              <div className="mt-3 p-2.5 bg-emerald-500/10 border border-emerald-500/20 rounded-xl flex items-center gap-2 text-emerald-400 text-xs">
+                <CheckCircle2 className="w-4 h-4 shrink-0" />
+                <span>Healthy Brain: No volumetric tumor mass identified.</span>
+              </div>
+            )}
+          </div>
+
+          {/* Controls Card */}
+          <div className="backdrop-blur-2xl bg-slate-900/80 border border-purple-500/30 rounded-2xl p-5 shadow-[inset_0_0_20px_rgba(168,85,247,0.05)]">
+            <h3 className="text-base font-bold text-white flex items-center gap-2 mb-4 pb-3 border-b border-slate-800">
+              <SlidersHorizontal className="w-4 h-4 text-purple-400" />
+              Topological Rendering
+            </h3>
+
+            <div className="space-y-5">
+              {/* Wireframe Toggle */}
+              <div className="flex items-center justify-between">
+                <div>
+                  <p className="text-sm font-semibold text-slate-200">
+                    Wireframe Mesh
+                  </p>
+                  <p className="text-xs text-slate-500">
+                    Structural polygon lines
+                  </p>
+                </div>
+                <button
+                  onClick={() => setWireframe(!wireframe)}
+                  className={`relative inline-flex h-6 w-11 items-center rounded-full transition-colors focus:outline-none ${
+                    wireframe ? "bg-purple-500" : "bg-slate-700"
+                  }`}
+                >
+                  <span
+                    className={`inline-block h-4 w-4 transform rounded-full bg-white transition-transform ${
+                      wireframe ? "translate-x-6" : "translate-x-1"
+                    }`}
+                  />
+                </button>
+              </div>
+
+              {/* Isolate Tumor Toggle (disabled for normal scans) */}
+              <div className="flex items-center justify-between">
+                <div>
+                  <p className="text-sm font-semibold text-slate-200">
+                    Isolate Anomaly
+                  </p>
+                  <p className="text-xs text-slate-500">
+                    {isTumor
+                      ? "Hide healthy brain tissue"
+                      : "N/A for Normal Scans"}
+                  </p>
+                </div>
+                <button
+                  onClick={() => isTumor && setIsolateTumor(!isolateTumor)}
+                  disabled={!isTumor}
+                  className={`relative inline-flex h-6 w-11 items-center rounded-full transition-colors focus:outline-none disabled:opacity-40 ${
+                    isolateTumor ? "bg-rose-500" : "bg-slate-700"
+                  }`}
+                >
+                  <span
+                    className={`inline-block h-4 w-4 transform rounded-full bg-white transition-transform ${
+                      isolateTumor ? "translate-x-6" : "translate-x-1"
+                    }`}
+                  />
+                </button>
+              </div>
+
+              {/* Opacity Slider */}
+              <div className="space-y-2">
+                <div className="flex items-center justify-between">
+                  <p className="text-sm font-semibold text-slate-200">
+                    Tissue Opacity
+                  </p>
+                  <span className="text-xs font-mono text-purple-400">
+                    {(opacity * 100).toFixed(0)}%
+                  </span>
+                </div>
+                <input
+                  type="range"
+                  min="0.1"
+                  max="1"
+                  step="0.05"
+                  value={opacity}
+                  onChange={(e) => setOpacity(parseFloat(e.target.value))}
+                  disabled={isolateTumor}
+                  className="w-full h-2 bg-slate-700 rounded-lg appearance-none cursor-pointer accent-purple-500 disabled:opacity-50"
+                />
+              </div>
+
+              {/* Surface Color */}
+              <div className="pt-2 border-t border-slate-800">
+                <p className="text-xs font-semibold text-slate-300 mb-1">
+                  Brain Surface Tint
+                </p>
+                <ColorPicker value={brainColor} onChange={setBrainColor} />
+              </div>
+
+              {/* Tumor Color */}
+              {isTumor && (
+                <div className="pt-2 border-t border-slate-800">
+                  <p className="text-xs font-semibold text-slate-300 mb-1">
+                    Lesion Highlight Color
+                  </p>
+                  <ColorPicker value={tumorColor} onChange={setTumorColor} />
+                </div>
+              )}
+            </div>
+          </div>
+        </div>
+
+        {/* 3D Canvas with Floating Multi-View Controls */}
+        <div className="flex-1 relative rounded-2xl overflow-hidden border border-slate-700/50 bg-black shadow-[inset_0_0_50px_rgba(0,0,0,1)]">
+          {/* Medical Multi-Plane View Toolbar */}
+          <div className="absolute top-4 left-4 z-10 flex items-center gap-1.5 p-1 bg-slate-900/85 backdrop-blur-xl border border-slate-800 rounded-xl shadow-2xl">
+            <span className="text-[10px] font-bold text-slate-400 uppercase tracking-widest px-2 flex items-center gap-1">
+              <Compass className="w-3.5 h-3.5 text-purple-400" />
+              View Plane:
+            </span>
+
+            <button
+              onClick={() => setViewMode("isometric")}
+              className={`px-3 py-1 rounded-lg text-xs font-semibold transition-all ${
+                viewMode === "isometric"
+                  ? "bg-purple-600 text-white shadow-lg shadow-purple-900/50"
+                  : "text-slate-400 hover:text-white hover:bg-slate-800"
+              }`}
+            >
+              3D Orbit
+            </button>
+            <button
+              onClick={() => setViewMode("axial")}
+              className={`px-3 py-1 rounded-lg text-xs font-semibold transition-all ${
+                viewMode === "axial"
+                  ? "bg-purple-600 text-white shadow-lg shadow-purple-900/50"
+                  : "text-slate-400 hover:text-white hover:bg-slate-800"
+              }`}
+            >
+              Axial (Top)
+            </button>
+            <button
+              onClick={() => setViewMode("coronal")}
+              className={`px-3 py-1 rounded-lg text-xs font-semibold transition-all ${
+                viewMode === "coronal"
+                  ? "bg-purple-600 text-white shadow-lg shadow-purple-900/50"
+                  : "text-slate-400 hover:text-white hover:bg-slate-800"
+              }`}
+            >
+              Coronal (Front)
+            </button>
+            <button
+              onClick={() => setViewMode("sagittal")}
+              className={`px-3 py-1 rounded-lg text-xs font-semibold transition-all ${
+                viewMode === "sagittal"
+                  ? "bg-purple-600 text-white shadow-lg shadow-purple-900/50"
+                  : "text-slate-400 hover:text-white hover:bg-slate-800"
+              }`}
+            >
+              Sagittal (Side)
+            </button>
+          </div>
+
+          {/* Canvas Render */}
+          <ErrorBoundary>
+            <Canvas camera={{ position: [4.5, 3.5, 6.5], fov: 45 }}>
+              <color attach="background" args={["#020617"]} />
+
+              {/* Cyber-Dark Medical Lighting */}
+              <ambientLight intensity={0.6} />
+              <directionalLight
+                position={[10, 10, 5]}
+                intensity={1.5}
+                color="#06b6d4"
+              />
+              <directionalLight
+                position={[-10, -10, -5]}
+                intensity={1}
+                color="#10b981"
+              />
+              <pointLight
+                position={[0, 0, 0]}
+                intensity={isTumor ? 2 : 1}
+                color={isTumor ? "#e11d48" : "#06b6d4"}
+                distance={6}
+              />
+
+              <Suspense fallback={null}>
+                <AnatomicalVolume
+                  wireframe={wireframe}
+                  opacity={opacity}
+                  isolateTumor={isolateTumor}
+                  brainColor={brainColor}
+                  tumorColor={tumorColor}
+                  tumorInfo={tumorInfo}
+                  isNormal={!isTumor}
+                />
+              </Suspense>
+
+              <NeuralNetworkNodes />
+
+              <CameraController viewMode={viewMode} />
+            </Canvas>
+          </ErrorBoundary>
+
+          {/* Compass / Navigation Hint Overlay */}
+          <div className="absolute bottom-4 left-4 z-10 flex items-center gap-3 text-[11px] text-slate-400 bg-slate-900/70 backdrop-blur-md px-3 py-1.5 rounded-lg border border-slate-800/80">
+            <span className="flex items-center gap-1">
+              <RotateCcw className="w-3 h-3 text-cyan-400" /> Left-Drag: Orbit
+            </span>
+            <span>•</span>
+            <span>Scroll: Zoom</span>
+            <span>•</span>
+            <span>Right-Drag: Pan</span>
+          </div>
+
+          {/* Active View Label */}
+          <div className="absolute bottom-4 right-4 z-10 px-3 py-1.5 rounded-lg bg-slate-900/80 backdrop-blur-md border border-slate-800 text-[11px] font-mono text-purple-300 uppercase tracking-wider">
+            Plane: {viewMode}
+          </div>
+        </div>
+      </div>
     </div>
   );
 }

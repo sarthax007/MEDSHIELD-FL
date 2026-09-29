@@ -1,6 +1,15 @@
 import os
+import sys
 import uuid
 import numpy as np
+
+_root = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", "..", ".."))
+if _root not in sys.path:
+    sys.path.insert(0, _root)
+_shared = os.path.join(_root, "shared")
+if _shared not in sys.path:
+    sys.path.insert(0, _shared)
+
 from typing import List
 from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy.orm import Session
@@ -30,6 +39,72 @@ def get_current_doctor(current_user: models.User = Depends(get_current_active_us
             detail="The user doesn't have enough privileges",
         )
     return current_user
+
+
+def resolve_image_url(ref: str) -> str:
+    filename = os.path.basename(ref)
+    upload_dir = "data/uploads"
+
+    if filename.endswith(".npy"):
+        thumb_filename = filename.replace(".npy", "_thumb.png")
+    elif filename.endswith(".nii.gz"):
+        thumb_filename = filename.replace(".nii.gz", "_thumb.png")
+    elif filename.endswith(".nii"):
+        thumb_filename = filename.replace(".nii", "_thumb.png")
+    else:
+        return f"/static/uploads/{filename}"
+
+    thumb_path = os.path.join(upload_dir, thumb_filename)
+    if os.path.exists(thumb_path):
+        return f"/static/uploads/{thumb_filename}"
+
+    raw_path = os.path.join(upload_dir, filename)
+    if not os.path.exists(raw_path) and os.path.exists(ref):
+        raw_path = ref
+
+    if os.path.exists(raw_path):
+        try:
+            from PIL import Image
+
+            if filename.endswith((".nii", ".nii.gz")):
+                import nibabel as nib
+
+                nii_img = nib.load(raw_path)
+                data = (
+                    nii_img.get_fdata()
+                    if hasattr(nii_img, "get_fdata")
+                    else np.asanyarray(nii_img.dataobj)
+                )
+                slice_idx = data.shape[2] // 2
+                slice_2d = data[:, :, slice_idx]
+            elif filename.endswith(".npy"):
+                arr = np.load(raw_path)
+                if arr.ndim == 2:
+                    slice_2d = arr
+                elif arr.ndim == 3:
+                    slice_2d = (
+                        arr[0]
+                        if arr.shape[0] in (1, 3)
+                        else arr[:, :, arr.shape[2] // 2]
+                    )
+                else:
+                    slice_2d = arr.squeeze()
+            else:
+                slice_2d = None
+
+            if slice_2d is not None:
+                s_min, s_max = float(slice_2d.min()), float(slice_2d.max())
+                norm = ((slice_2d - s_min) / (s_max - s_min + 1e-8) * 255.0).astype(
+                    np.uint8
+                )
+                img = Image.fromarray(norm)
+                os.makedirs(os.path.dirname(thumb_path), exist_ok=True)
+                img.save(thumb_path)
+                return f"/static/uploads/{thumb_filename}"
+        except Exception:
+            pass
+
+    return f"/static/uploads/{thumb_filename}"
 
 
 @router.get("/queue", response_model=List[QueueItem])
@@ -98,10 +173,12 @@ def get_labelling_queue(
     for item in queue:
         img_id_str = item["item_id"]
         if img_id_str in image_dict:
+            raw_ref = image_dict[img_id_str].local_image_ref
             response_queue.append(
                 QueueItem(
                     image_id=uuid.UUID(img_id_str),
-                    local_image_ref=image_dict[img_id_str].local_image_ref,
+                    local_image_ref=raw_ref,
+                    image_url=resolve_image_url(raw_ref),
                     uncertainty_score=item["uncertainty"],
                     model_prediction=item["prediction"],
                 )

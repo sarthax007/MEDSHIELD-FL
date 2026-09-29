@@ -1,1 +1,0 @@
-The model predicts Healthy with 58% confidence, focusing primarily on the upper-right quadrant area.

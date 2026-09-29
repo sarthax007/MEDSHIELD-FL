@@ -139,34 +139,127 @@ def show_cam_on_image(
     use_rgb: bool = False,
     colormap: int = cv2.COLORMAP_JET,
     image_weight: float = 0.5,
+    threshold: float = 0.28,
 ) -> np.ndarray:
     """
-    Overlays a Grad-CAM heatmap on the original image.
-
-    Args:
-        img: The original image, usually a numpy array with shape (H, W, 3) and values in [0, 1].
-        mask: The Grad-CAM heatmap, usually a numpy array with shape (H, W) and values in [0, 1].
-        use_rgb: Whether to return an RGB image (OpenCV uses BGR by default).
-        colormap: OpenCV colormap identifier.
-        image_weight: How much the original image is weighted vs the heatmap.
-                      (1 - image_weight) will be used for the heatmap.
-
-    Returns:
-        The composited overlay image, normalized in [0, 1].
+    Overlays a Grad-CAM heatmap on the original image with radiological skull-stripping
+    and lesion-focused transparency.
     """
-    heatmap: np.ndarray = cv2.applyColorMap((255 * mask).astype(np.uint8), colormap)
-    if use_rgb:
-        heatmap = cv2.cvtColor(heatmap, cv2.COLOR_BGR2RGB)
-    heatmap = np.float32(heatmap) / 255
-
-    if np.max(img) > 1.0:
-        raise Exception("The input image should np.float32 in the range [0, 1]")
-
     if len(img.shape) == 2:
+        img_gray = img.copy()
         img = cv2.cvtColor((255 * img).astype(np.uint8), cv2.COLOR_GRAY2RGB)
         img = np.float32(img) / 255
+    else:
+        img_gray = cv2.cvtColor((img * 255).astype(np.uint8), cv2.COLOR_RGB2GRAY) / 255.0
 
-    cam = (1 - image_weight) * heatmap + image_weight * img
-    cam = cam / np.max(cam)
-    result: np.ndarray = (255 * cam).astype(np.uint8)
+    # 1. Skull-stripping / Air background mask (remove noisy air gradients outside brain)
+    brain_mask = (img_gray > 0.06).astype(np.float32)
+    kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (5, 5))
+    brain_mask = cv2.morphologyEx(brain_mask, cv2.MORPH_CLOSE, kernel)
+
+    # 2. Mask the CAM so outside background air has zero heat
+    masked_cam = mask * brain_mask
+
+    # Weight by tissue intensity to lock directly onto hyperintense tumor / lesion tissue
+    masked_cam = masked_cam * (0.4 + 0.6 * img_gray)
+    c_min, c_max = masked_cam.min(), masked_cam.max()
+    if c_max > c_min:
+        masked_cam = (masked_cam - c_min) / (c_max - c_min)
+    else:
+        masked_cam = np.zeros_like(masked_cam)
+
+    # 3. Alpha weight: Low values remain pure anatomical grayscale; high values glow
+    alpha = np.clip((masked_cam - threshold) / (1.0 - threshold + 1e-6), 0.0, 1.0)
+    alpha = (alpha**1.3) * 0.85 * brain_mask
+
+    # 4. Generate colored heatmap
+    heatmap: np.ndarray = cv2.applyColorMap((255 * masked_cam).astype(np.uint8), colormap)
+    if use_rgb:
+        heatmap = cv2.cvtColor(heatmap, cv2.COLOR_BGR2RGB)
+    heatmap = np.float32(heatmap) / 255.0
+
+    # 5. Smooth composite
+    alpha_3d = np.stack([alpha] * 3, axis=-1)
+    cam = (1.0 - alpha_3d) * img + alpha_3d * heatmap
+
+    # Zero-out pure background air outside skull
+    for c in range(3):
+        cam[:, :, c] = cam[:, :, c] * brain_mask
+
+    # 6. Subtle medical target contour around peak focal lesion
+    hotspot_mask = (masked_cam > 0.60).astype(np.uint8)
+    contours, _ = cv2.findContours(hotspot_mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+    if contours:
+        largest_c = max(contours, key=cv2.contourArea)
+        if cv2.contourArea(largest_c) > 30:
+            cv2.drawContours(
+                cam, [largest_c], -1, (1.0, 0.25, 0.25) if use_rgb else (0.25, 0.25, 1.0), 1
+            )
+
+    result: np.ndarray = (np.clip(cam, 0, 1) * 255).astype(np.uint8)
     return result
+
+
+class ViTAttentionRollout:
+    """
+    Computes Attention Rollout for Vision Transformers (Abnar & Zuidema, 2020).
+    Captures multi-head self-attention flow from input patches to the CLS token
+    across all transformer blocks with residual connection weighting.
+    """
+
+    def __init__(self, model):
+        self.model = model
+        self.attentions = []
+        self.hooks = []
+        self._register_hooks()
+
+    def _register_hooks(self):
+        for block in self.model.blocks:
+
+            def get_attn(module, input, output):
+                x = input[0]
+                B, N, C = x.shape
+                qkv = (
+                    module.qkv(x)
+                    .reshape(B, N, 3, module.num_heads, module.head_dim)
+                    .permute(2, 0, 3, 1, 4)
+                )
+                q, k, v = qkv.unbind(0)
+                q = q * module.scale
+                attn = (q @ k.transpose(-2, -1)).softmax(dim=-1)
+                self.attentions.append(attn.detach())
+
+            self.hooks.append(block.attn.register_forward_hook(get_attn))
+
+    def remove_hooks(self):
+        for h in self.hooks:
+            h.remove()
+        self.hooks = []
+
+    def __call__(self, input_tensor):
+        self.attentions = []
+        with torch.no_grad():
+            _ = self.model(input_tensor)
+
+        if not self.attentions:
+            return np.zeros((224, 224), dtype=np.float32)
+
+        num_tokens = self.attentions[0].shape[-1]
+        result = torch.eye(num_tokens)
+        for attn in self.attentions:
+            attn_heads_mean = attn[0].mean(dim=0)
+            attn_heads_mean = attn_heads_mean + torch.eye(num_tokens)
+            attn_heads_mean = attn_heads_mean / attn_heads_mean.sum(dim=-1, keepdim=True)
+            result = torch.matmul(attn_heads_mean, result)
+
+        cls_attn = result[0, 1:]
+        grid_size = int(np.sqrt(cls_attn.shape[0]))
+        mask_2d = cls_attn.reshape(grid_size, grid_size).numpy()
+        c_min, c_max = mask_2d.min(), mask_2d.max()
+        if c_max > c_min:
+            mask_2d = (mask_2d - c_min) / (c_max - c_min)
+        else:
+            mask_2d = np.zeros_like(mask_2d)
+
+        mask_up = cv2.resize(mask_2d, (224, 224))
+        return mask_up

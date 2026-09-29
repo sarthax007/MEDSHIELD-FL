@@ -25,11 +25,17 @@ class TumorClass(Enum):
 # Single source-of-truth mapping
 LABEL_MAP = {
     "no-tumor": TumorClass.NO_TUMOR.value,
+    "no_tumor": TumorClass.NO_TUMOR.value,
+    "notumor": TumorClass.NO_TUMOR.value,
+    "no tumor": TumorClass.NO_TUMOR.value,
+    "normal": TumorClass.NO_TUMOR.value,
     "tumor": TumorClass.TUMOR.value,
     False: TumorClass.NO_TUMOR.value,
     True: TumorClass.TUMOR.value,
     0: TumorClass.NO_TUMOR.value,
     1: TumorClass.TUMOR.value,
+    "0": TumorClass.NO_TUMOR.value,
+    "1": TumorClass.TUMOR.value,
 }
 
 

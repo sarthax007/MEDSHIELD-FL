@@ -50,10 +50,18 @@ def save_global_model(round_number: int, model_weights: bytes):
         with open(path, "wb") as f:
             f.write(model_weights)
 
-        mv = models.ModelVersion(
-            version_tag=f"v{round_number}.0", training_round_id=r.id, s3_path=path
+        mv = (
+            session.query(models.ModelVersion)
+            .filter_by(version_tag=f"v{round_number}.0")
+            .first()
         )
-        session.add(mv)
+        if mv:
+            mv.s3_path = path
+        else:
+            mv = models.ModelVersion(
+                version_tag=f"v{round_number}.0", training_round_id=r.id, s3_path=path
+            )
+            session.add(mv)
         session.commit()
     finally:
         session.close()
