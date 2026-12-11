@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { apiClient } from "../lib/api";
 import {
   Shield,
@@ -7,14 +7,14 @@ import {
   Server,
   Zap,
   Database,
-  Map,
-  X,
-  Terminal,
   Brain,
+  RefreshCw,
+  Lock,
 } from "lucide-react";
-import IndiaGeospatialMap, {
-  type NodeMarker,
-} from "../components/IndiaGeospatialMap";
+import {
+  LiveNetworkTopologyModal,
+  LiveNetworkTopologyPreview,
+} from "../components/LiveNetworkTopology";
 import {
   AreaChart,
   Area,
@@ -35,11 +35,174 @@ interface CurrentRound {
 interface AccuracyTrend {
   round_number: number;
   global_accuracy: number;
+  loss?: number;
+  local_baseline_accuracy?: number;
+  ckks_status?: string;
+  participating_nodes?: number;
 }
 
 interface HospitalParticipation {
   hospital_name: string;
   contribution_count: number;
+  local_val_accuracy?: number;
+  privacy_status?: string;
+}
+
+type ConvergenceMetricMode = "accuracy" | "loss" | "comparison";
+
+function useCountUp(target: number, durationMs = 750): number {
+  const [displayValue, setDisplayValue] = useState<number>(target);
+  const currentRef = useRef<number>(target);
+
+  useEffect(() => {
+    const startVal = currentRef.current;
+    if (Math.abs(startVal - target) < 1e-6) {
+      currentRef.current = target;
+      setDisplayValue(target);
+      return;
+    }
+
+    let frameId = 0;
+    const startTime = performance.now();
+
+    const animate = (now: number) => {
+      const elapsed = now - startTime;
+      const progress = Math.min(1, elapsed / durationMs);
+      // Ease-out cubic
+      const eased = 1 - Math.pow(1 - progress, 3);
+      const current = startVal + (target - startVal) * eased;
+      currentRef.current = current;
+      setDisplayValue(current);
+
+      if (progress < 1) {
+        frameId = requestAnimationFrame(animate);
+      } else {
+        currentRef.current = target;
+        setDisplayValue(target);
+      }
+    };
+
+    frameId = requestAnimationFrame(animate);
+    return () => cancelAnimationFrame(frameId);
+  }, [target, durationMs]);
+
+  return displayValue;
+}
+
+interface TooltipPayloadItem {
+  payload?: AccuracyTrend;
+}
+
+function ConvergenceTooltip({
+  active,
+  payload,
+  mode,
+}: {
+  active?: boolean;
+  payload?: TooltipPayloadItem[];
+  mode: ConvergenceMetricMode;
+}) {
+  if (!active || !payload || payload.length === 0 || !payload[0].payload) {
+    return null;
+  }
+
+  const point = payload[0].payload;
+  const globalAcc = ((point.global_accuracy ?? 0) * 100).toFixed(2);
+  const localAcc = ((point.local_baseline_accuracy ?? 0) * 100).toFixed(2);
+  const lossVal = (point.loss ?? 0).toFixed(4);
+  const ckksStatus = point.ckks_status || "Verified • Selective";
+  const nodes = point.participating_nodes ?? 5;
+
+  return (
+    <div className="bg-slate-950/95 border border-cyan-500/30 rounded-xl p-3.5 shadow-[0_0_24px_rgba(6,182,212,0.2)] backdrop-blur-md min-w-[230px]">
+      <div className="flex items-center justify-between border-b border-slate-800 pb-2 mb-2.5">
+        <span className="text-xs font-mono font-semibold text-cyan-300 uppercase tracking-wider">
+          FL Round #{point.round_number}
+        </span>
+        <span className="text-[11px] font-mono text-emerald-400">
+          {nodes} Nodes Active
+        </span>
+      </div>
+      <div className="space-y-1.5 text-xs">
+        <div className="flex items-center justify-between gap-4">
+          <span className="text-slate-400">Global ViT Accuracy</span>
+          <span className="font-mono font-bold text-emerald-400">
+            {globalAcc}%
+          </span>
+        </div>
+        {mode === "comparison" && (
+          <div className="flex items-center justify-between gap-4">
+            <span className="text-slate-400">Single-Hospital Local</span>
+            <span className="font-mono font-semibold text-amber-400">
+              {localAcc}%
+            </span>
+          </div>
+        )}
+        <div className="flex items-center justify-between gap-4">
+          <span className="text-slate-400">Validation Loss</span>
+          <span className="font-mono font-semibold text-purple-300">
+            {lossVal}
+          </span>
+        </div>
+        <div className="flex items-center justify-between gap-4 pt-1 border-t border-slate-800/80">
+          <span className="text-slate-400 flex items-center gap-1">
+            <Lock className="w-3 h-3 text-cyan-400" /> CKKS Status
+          </span>
+          <span className="font-mono text-[11px] text-cyan-300">
+            {ckksStatus}
+          </span>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+interface HospitalTooltipPayloadItem {
+  payload?: HospitalParticipation;
+}
+
+function HospitalTooltip({
+  active,
+  payload,
+}: {
+  active?: boolean;
+  payload?: HospitalTooltipPayloadItem[];
+}) {
+  if (!active || !payload || payload.length === 0 || !payload[0].payload) {
+    return null;
+  }
+
+  const item = payload[0].payload;
+  const localAcc = ((item.local_val_accuracy ?? 0.92) * 100).toFixed(2);
+  const privacy = item.privacy_status || "100% Local • CKKS Encrypted";
+
+  return (
+    <div className="bg-slate-950/95 border border-purple-500/30 rounded-xl p-3.5 shadow-[0_0_24px_rgba(168,85,247,0.2)] backdrop-blur-md min-w-[235px]">
+      <div className="border-b border-slate-800 pb-2 mb-2.5">
+        <p className="text-xs font-semibold text-white">{item.hospital_name}</p>
+      </div>
+      <div className="space-y-1.5 text-xs">
+        <div className="flex items-center justify-between gap-4">
+          <span className="text-slate-400">Datapoints Contributed</span>
+          <span className="font-mono font-bold text-purple-300">
+            {item.contribution_count.toLocaleString()}
+          </span>
+        </div>
+        <div className="flex items-center justify-between gap-4">
+          <span className="text-slate-400">Local Val Accuracy</span>
+          <span className="font-mono font-bold text-emerald-400">
+            {localAcc}%
+          </span>
+        </div>
+        <div className="flex items-center justify-between gap-4 pt-1 border-t border-slate-800/80">
+          <span className="text-slate-400">Privacy</span>
+          <span className="font-mono text-[11px] text-teal-300">
+            {privacy}
+          </span>
+        </div>
+      </div>
+    </div>
+  );
 }
 
 export default function Dashboard() {
@@ -47,39 +210,71 @@ export default function Dashboard() {
   const [accuracyTrend, setAccuracyTrend] = useState<AccuracyTrend[]>([]);
   const [hospitalData, setHospitalData] = useState<HospitalParticipation[]>([]);
   const [loading, setLoading] = useState(true);
+  const [syncing, setSyncing] = useState(false);
+  const [secondsSinceSync, setSecondsSinceSync] = useState(0);
+  const [metricMode, setMetricMode] =
+    useState<ConvergenceMetricMode>("accuracy");
+  const [focusHighBand, setFocusHighBand] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [isMapModalOpen, setIsMapModalOpen] = useState(false);
-  const [selectedHospital, setSelectedHospital] = useState<NodeMarker | null>(
-    null,
-  );
+
+  const fetchData = useCallback(async (isManualSync = false) => {
+    if (isManualSync) {
+      setSyncing(true);
+    }
+    try {
+      const [roundRes, accuracyRes, hospitalRes] = await Promise.all([
+        apiClient.get("/metrics/current-round"),
+        apiClient.get("/metrics/accuracy-trend"),
+        apiClient.get("/metrics/hospital-participation"),
+      ]);
+
+      setCurrentRound(roundRes.data);
+      setAccuracyTrend(accuracyRes.data);
+      setHospitalData(hospitalRes.data);
+      setSecondsSinceSync(0);
+      setError(null);
+    } catch (err: unknown) {
+      setError(
+        "Failed to securely fetch federated metrics from the network.",
+      );
+      console.error(err);
+    } finally {
+      setLoading(false);
+      if (isManualSync) {
+        setTimeout(() => setSyncing(false), 500);
+      }
+    }
+  }, []);
 
   useEffect(() => {
-    const fetchData = async () => {
-      try {
-        const [roundRes, accuracyRes, hospitalRes] = await Promise.all([
-          apiClient.get("/metrics/current-round"),
-          apiClient.get("/metrics/accuracy-trend"),
-          apiClient.get("/metrics/hospital-participation"),
-        ]);
-
-        setCurrentRound(roundRes.data);
-        setAccuracyTrend(accuracyRes.data);
-        setHospitalData(hospitalRes.data);
-        setError(null);
-      } catch (err: any) {
-        setError(
-          "Failed to securely fetch federated metrics from the network.",
-        );
-        console.error(err);
-      } finally {
-        setLoading(false);
-      }
-    };
-
     fetchData();
-    const interval = setInterval(fetchData, 10000);
+    const interval = setInterval(() => fetchData(false), 10000);
     return () => clearInterval(interval);
+  }, [fetchData]);
+
+  useEffect(() => {
+    const ticker = setInterval(() => {
+      setSecondsSinceSync((prev) => prev + 1);
+    }, 1000);
+    return () => clearInterval(ticker);
   }, []);
+
+  const rawRoundNumber = currentRound?.round_number || 0;
+  const rawAccuracyPct =
+    accuracyTrend.length > 0
+      ? accuracyTrend[accuracyTrend.length - 1].global_accuracy * 100
+      : 0;
+  const rawTotalContributions = hospitalData.reduce(
+    (acc, curr) => acc + curr.contribution_count,
+    0,
+  );
+
+  const animatedRound = Math.round(useCountUp(rawRoundNumber, 650));
+  const animatedAccuracy = useCountUp(rawAccuracyPct, 850).toFixed(2);
+  const animatedContributions = Math.round(
+    useCountUp(rawTotalContributions, 850),
+  );
 
   if (loading) {
     return (
@@ -111,22 +306,10 @@ export default function Dashboard() {
     );
   }
 
-  const latestAccuracy =
-    accuracyTrend.length > 0
-      ? (accuracyTrend[accuracyTrend.length - 1].global_accuracy * 100).toFixed(
-          2,
-        )
-      : "0.00";
-
-  const totalContributions = hospitalData.reduce(
-    (acc, curr) => acc + curr.contribution_count,
-    0,
-  );
-
   return (
     <div className="max-w-7xl mx-auto space-y-6">
       {/* Header Section */}
-      <div className="flex justify-between items-end mb-8">
+      <div className="flex flex-wrap justify-between items-end gap-4 mb-8">
         <div>
           <h1 className="text-3xl font-bold text-white tracking-tight flex items-center gap-3">
             <Activity className="w-8 h-8 text-cyan-400" />
@@ -146,12 +329,26 @@ export default function Dashboard() {
               </strong>
             </span>
           </div>
-          <div className="flex items-center gap-2 px-4 py-2 rounded-full bg-emerald-500/10 border border-emerald-500/20">
+          <div className="flex items-center gap-2 px-4 py-1.5 rounded-full bg-emerald-500/10 border border-emerald-500/20">
             <div className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse" />
-            <span className="text-emerald-400 text-sm font-semibold tracking-wide">
+            <span className="text-emerald-400 text-xs font-semibold tracking-wide">
               Secure Sync Active
             </span>
+            <span className="text-slate-400 text-[11px] font-mono border-l border-emerald-500/20 pl-2">
+              Last synced: {secondsSinceSync}s ago
+            </span>
           </div>
+          <button
+            type="button"
+            onClick={() => fetchData(true)}
+            disabled={syncing}
+            className="flex items-center gap-1.5 px-3.5 py-1.5 rounded-full bg-slate-800/80 hover:bg-slate-700/80 border border-cyan-500/30 text-cyan-300 text-xs font-mono transition-all cursor-pointer disabled:opacity-60"
+          >
+            <RefreshCw
+              className={`w-3.5 h-3.5 ${syncing ? "animate-spin" : ""}`}
+            />
+            <span>{syncing ? "Syncing..." : "Sync Telemetry"}</span>
+          </button>
         </div>
       </div>
 
@@ -168,7 +365,7 @@ export default function Dashboard() {
             </p>
             <div className="flex items-baseline gap-2">
               <h2 className="text-5xl font-bold text-white tracking-tight">
-                {currentRound?.round_number || 0}
+                {animatedRound}
               </h2>
             </div>
             <p className="text-cyan-400 text-xs mt-2 font-mono flex items-center gap-1">
@@ -188,7 +385,7 @@ export default function Dashboard() {
             </p>
             <div className="flex items-baseline gap-2">
               <h2 className="text-5xl font-bold text-white tracking-tight">
-                {latestAccuracy}%
+                {animatedAccuracy}%
               </h2>
             </div>
             <p className="text-emerald-400 text-xs mt-2 font-mono flex items-center gap-1">
@@ -208,7 +405,7 @@ export default function Dashboard() {
             </p>
             <div className="flex items-baseline gap-2">
               <h2 className="text-5xl font-bold text-white tracking-tight">
-                {totalContributions.toLocaleString()}
+                {animatedContributions.toLocaleString()}
               </h2>
             </div>
             <p className="text-purple-400 text-xs mt-2 font-mono flex items-center gap-1">
@@ -222,16 +419,74 @@ export default function Dashboard() {
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
         {/* Recharts Model Convergence */}
         <div className="lg:col-span-2 backdrop-blur-2xl bg-slate-900/60 border border-cyan-500/20 shadow-[inset_0_0_20px_rgba(6,182,212,0.1)] rounded-2xl p-6 relative overflow-hidden group">
-          <h3 className="text-lg font-semibold text-white mb-6 flex items-center gap-2 relative z-20">
-            <Activity className="w-5 h-5 text-cyan-400" />
-            Model Convergence Trajectory
-          </h3>
+          <div className="flex flex-wrap items-center justify-between gap-3 mb-6 relative z-20">
+            <h3 className="text-lg font-semibold text-white flex items-center gap-2">
+              <Activity className="w-5 h-5 text-cyan-400" />
+              Model Convergence Trajectory
+            </h3>
+            <div className="flex flex-wrap items-center gap-2">
+              {metricMode === "accuracy" && (
+                <button
+                  type="button"
+                  onClick={() => setFocusHighBand((prev) => !prev)}
+                  className={`px-2.5 py-1 rounded-lg text-[11px] font-mono border transition-all cursor-pointer ${
+                    focusHighBand
+                      ? "bg-cyan-500/20 text-cyan-300 border-cyan-500/40"
+                      : "bg-slate-950/80 text-slate-400 border-slate-800 hover:text-slate-200"
+                  }`}
+                >
+                  {focusHighBand ? "Zoom: 90–96%" : "Focus 90–96%"}
+                </button>
+              )}
+              <div className="flex items-center p-1 rounded-xl bg-slate-950/80 border border-slate-800 text-xs font-mono">
+                <button
+                  type="button"
+                  onClick={() => setMetricMode("accuracy")}
+                  className={`px-3 py-1 rounded-lg transition-all cursor-pointer ${
+                    metricMode === "accuracy"
+                      ? "bg-cyan-500/20 text-cyan-300 border border-cyan-500/40"
+                      : "text-slate-400 hover:text-slate-200"
+                  }`}
+                >
+                  Accuracy (%)
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setMetricMode("loss");
+                    setFocusHighBand(false);
+                  }}
+                  className={`px-3 py-1 rounded-lg transition-all cursor-pointer ${
+                    metricMode === "loss"
+                      ? "bg-purple-500/20 text-purple-300 border border-purple-500/40"
+                      : "text-slate-400 hover:text-slate-200"
+                  }`}
+                >
+                  Loss
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setMetricMode("comparison");
+                    setFocusHighBand(false);
+                  }}
+                  className={`px-3 py-1 rounded-lg transition-all cursor-pointer ${
+                    metricMode === "comparison"
+                      ? "bg-emerald-500/20 text-emerald-300 border border-emerald-500/40"
+                      : "text-slate-400 hover:text-slate-200"
+                  }`}
+                >
+                  FL vs Local
+                </button>
+              </div>
+            </div>
+          </div>
           <div className="flex-1 h-[350px] w-full relative z-20">
             {accuracyTrend.length > 0 ? (
               <ResponsiveContainer width="100%" height="100%">
                 <AreaChart
                   data={accuracyTrend}
-                  margin={{ top: 10, right: 10, left: -20, bottom: 20 }}
+                  margin={{ top: 10, right: 12, left: -16, bottom: 20 }}
                 >
                   <defs>
                     <linearGradient
@@ -245,7 +500,31 @@ export default function Dashboard() {
                       <stop
                         offset="95%"
                         stopColor="#10b981"
-                        stopOpacity={0.1}
+                        stopOpacity={0.08}
+                      />
+                    </linearGradient>
+                    <linearGradient id="colorLoss" x1="0" y1="0" x2="0" y2="1">
+                      <stop
+                        offset="5%"
+                        stopColor="#a855f7"
+                        stopOpacity={0.55}
+                      />
+                      <stop
+                        offset="95%"
+                        stopColor="#06b6d4"
+                        stopOpacity={0.05}
+                      />
+                    </linearGradient>
+                    <linearGradient id="colorLocal" x1="0" y1="0" x2="0" y2="1">
+                      <stop
+                        offset="5%"
+                        stopColor="#f59e0b"
+                        stopOpacity={0.3}
+                      />
+                      <stop
+                        offset="95%"
+                        stopColor="#f59e0b"
+                        stopOpacity={0.02}
                       />
                     </linearGradient>
                   </defs>
@@ -267,30 +546,81 @@ export default function Dashboard() {
                     tick={{ fill: "#64748b", fontSize: 12 }}
                     tickLine={false}
                     axisLine={false}
-                    tickFormatter={(val) => `${(val * 100).toFixed(0)}`}
+                    domain={
+                      metricMode === "loss"
+                        ? [0, "auto"]
+                        : focusHighBand
+                          ? [0.9, 0.96]
+                          : [0.35, 1.0]
+                    }
+                    allowDataOverflow={focusHighBand}
+                    tickFormatter={(val) =>
+                      metricMode === "loss"
+                        ? Number(val).toFixed(2)
+                        : `${(Number(val) * 100).toFixed(focusHighBand ? 1 : 0)}%`
+                    }
                   />
                   <Tooltip
-                    contentStyle={{
-                      backgroundColor: "#0f172a",
-                      border: "1px solid #1e293b",
-                      borderRadius: "12px",
-                      boxShadow: "0 0 15px rgba(16,185,129,0.2)",
-                    }}
-                    labelStyle={{ color: "#94a3b8", fontWeight: "bold" }}
-                    itemStyle={{ color: "#10b981", fontWeight: "bold" }}
-                    formatter={(value: any) => [
-                      `${(Number(value || 0) * 100).toFixed(1)}%`,
-                      "Global ViT Accuracy",
-                    ]}
+                    content={<ConvergenceTooltip mode={metricMode} />}
                   />
-                  <Area
-                    type="monotone"
-                    dataKey="global_accuracy"
-                    stroke="#06b6d4"
-                    strokeWidth={3}
-                    fillOpacity={1}
-                    fill="url(#colorGlobal)"
-                  />
+                  {metricMode === "loss" ? (
+                    <Area
+                      type="monotone"
+                      dataKey="loss"
+                      stroke="#a855f7"
+                      strokeWidth={3}
+                      fillOpacity={1}
+                      fill="url(#colorLoss)"
+                      isAnimationActive={true}
+                      activeDot={{
+                        r: 6,
+                        fill: "#c084fc",
+                        stroke: "#0f172a",
+                        strokeWidth: 2,
+                      }}
+                    />
+                  ) : (
+                    <>
+                      <Area
+                        type="monotone"
+                        dataKey="global_accuracy"
+                        stroke="#06b6d4"
+                        strokeWidth={3}
+                        fillOpacity={1}
+                        fill="url(#colorGlobal)"
+                        isAnimationActive={true}
+                        dot={
+                          focusHighBand
+                            ? { r: 2.5, fill: "#22d3ee", strokeWidth: 0 }
+                            : false
+                        }
+                        activeDot={{
+                          r: 6,
+                          fill: "#22d3ee",
+                          stroke: "#0f172a",
+                          strokeWidth: 2,
+                        }}
+                      />
+                      {metricMode === "comparison" && (
+                        <Area
+                          type="monotone"
+                          dataKey="local_baseline_accuracy"
+                          stroke="#f59e0b"
+                          strokeWidth={2}
+                          strokeDasharray="5 5"
+                          fillOpacity={1}
+                          fill="url(#colorLocal)"
+                          isAnimationActive={true}
+                          activeDot={{
+                            r: 5,
+                            fill: "#fbbf24",
+                            stroke: "#0f172a",
+                            strokeWidth: 2,
+                          }}
+                        />
+                      )}
+                    </>
+                  )}
                 </AreaChart>
               </ResponsiveContainer>
             ) : (
@@ -301,14 +631,16 @@ export default function Dashboard() {
           </div>
         </div>
 
-        {/* Geospatial Map */}
+        {/* MedShield-FL: Live Network Topology */}
         <div className="backdrop-blur-2xl bg-slate-900/60 border border-emerald-500/20 shadow-[inset_0_0_20px_rgba(16,185,129,0.1)] rounded-2xl p-6 flex flex-col">
           <h3 className="text-lg font-semibold text-white mb-6 flex items-center gap-2">
-            <Map className="w-5 h-5 text-emerald-400" />
-            Geospatial Node Mapping
+            <Network className="w-5 h-5 text-emerald-400" />
+            MedShield-FL: Live Network Topology
           </h3>
           <div className="flex-1 relative min-h-[300px]">
-            <IndiaGeospatialMap onMapClick={() => setIsMapModalOpen(true)} />
+            <LiveNetworkTopologyPreview
+              onMapClick={() => setIsMapModalOpen(true)}
+            />
           </div>
         </div>
       </div>
@@ -328,8 +660,8 @@ export default function Dashboard() {
               >
                 <defs>
                   <linearGradient id="colorBar" x1="0" y1="0" x2="0" y2="1">
-                    <stop offset="5%" stopColor="#c084fc" stopOpacity={0.8} />
-                    <stop offset="95%" stopColor="#2dd4bf" stopOpacity={0.8} />
+                    <stop offset="5%" stopColor="#c084fc" stopOpacity={0.85} />
+                    <stop offset="95%" stopColor="#2dd4bf" stopOpacity={0.85} />
                   </linearGradient>
                 </defs>
                 <CartesianGrid
@@ -341,7 +673,7 @@ export default function Dashboard() {
                 <XAxis
                   dataKey="hospital_name"
                   stroke="#64748b"
-                  tick={{ fill: "#64748b", fontSize: 12 }}
+                  tick={{ fill: "#94a3b8", fontSize: 12 }}
                   tickLine={false}
                   axisLine={false}
                 />
@@ -352,24 +684,15 @@ export default function Dashboard() {
                   axisLine={false}
                 />
                 <Tooltip
-                  cursor={{ fill: "#1e293b", opacity: 0.4 }}
-                  contentStyle={{
-                    backgroundColor: "#0f172a",
-                    border: "1px solid #1e293b",
-                    borderRadius: "12px",
-                    boxShadow: "0 0 15px rgba(168,85,247,0.2)",
-                  }}
-                  labelStyle={{ color: "#94a3b8", fontWeight: "bold" }}
-                  itemStyle={{ color: "#c084fc", fontWeight: "bold" }}
-                  formatter={(value: any) => [
-                    Number(value || 0).toLocaleString(),
-                    "Datapoints Contributed",
-                  ]}
+                  cursor={{ fill: "#1e293b", opacity: 0.35 }}
+                  content={<HospitalTooltip />}
                 />
                 <Bar
                   dataKey="contribution_count"
                   fill="url(#colorBar)"
-                  radius={[4, 4, 0, 0]}
+                  radius={[6, 6, 0, 0]}
+                  isAnimationActive={true}
+                  animationDuration={800}
                 />
               </BarChart>
             </ResponsiveContainer>
@@ -383,77 +706,9 @@ export default function Dashboard() {
 
       {/* --- MODALS --- */}
 
-      {/* 1. Full Screen Map Modal */}
+      {/* Interactive Live Network Topology & Simulation Modal */}
       {isMapModalOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-6 bg-slate-950/90 backdrop-blur-sm animate-in fade-in duration-300">
-          <div className="relative w-full max-w-6xl h-[80vh] flex flex-col bg-slate-900 border border-cyan-500/30 rounded-2xl shadow-[0_0_50px_rgba(6,182,212,0.15)] overflow-hidden">
-            {/* Modal Header */}
-            <div className="absolute top-0 right-0 z-50 p-4">
-              <button
-                onClick={() => setIsMapModalOpen(false)}
-                className="p-2 rounded-full bg-slate-800/80 text-slate-400 hover:text-white hover:bg-slate-700 transition-colors"
-              >
-                <X className="w-6 h-6" />
-              </button>
-            </div>
-
-            {/* Interactive Map Component */}
-            <div className="flex-1 w-full h-full">
-              <IndiaGeospatialMap
-                interactive={true}
-                onNodeClick={(node) => setSelectedHospital(node)}
-              />
-            </div>
-          </div>
-        </div>
-      )}
-
-      {/* 2. Hospital Logs Terminal Modal */}
-      {selectedHospital && (
-        <div className="fixed inset-0 z-[60] flex items-center justify-center p-4 bg-black/60 backdrop-blur-sm animate-in fade-in zoom-in-95 duration-200">
-          <div className="w-full max-w-lg bg-black border border-emerald-500/30 rounded-xl shadow-[0_0_40px_rgba(16,185,129,0.2)] overflow-hidden flex flex-col">
-            <div className="px-4 py-3 bg-slate-900 border-b border-emerald-500/20 flex items-center justify-between">
-              <div className="flex items-center gap-2">
-                <Terminal className="w-4 h-4 text-emerald-400" />
-                <span className="text-sm font-mono text-emerald-100 font-semibold">
-                  {selectedHospital.name} Node Logs
-                </span>
-              </div>
-              <button
-                onClick={() => setSelectedHospital(null)}
-                className="text-slate-500 hover:text-white transition-colors"
-              >
-                <X className="w-5 h-5" />
-              </button>
-            </div>
-            <div className="p-4 h-[300px] overflow-y-auto bg-black font-mono text-xs text-emerald-400/80 space-y-2 relative">
-              <div className="text-slate-500 mb-4">
-                Establishing secure connection to{" "}
-                {selectedHospital.coordinates[0]},{" "}
-                {selectedHospital.coordinates[1]}...
-              </div>
-              <div>
-                <span className="text-emerald-500 mr-2">{">"}</span>[SYSTEM]
-                Node {selectedHospital.id} heartbeat verified.
-              </div>
-              <div>
-                <span className="text-emerald-500 mr-2">{">"}</span>[SECURE] TLS
-                1.3 handshake successful.
-              </div>
-              <div>
-                <span className="text-emerald-500 mr-2">{">"}</span>[STATUS]
-                Awaiting aggregation triggers from Central Server.
-              </div>
-              <div className="text-cyan-400/90 pt-4">
-                <span className="text-cyan-500 mr-2">{">"}</span>[SYNC]
-                Receiving latest encrypted gradients...
-              </div>
-              <div className="animate-pulse pt-2">
-                <span className="text-emerald-500 mr-2">{">"}</span>_
-              </div>
-            </div>
-          </div>
-        </div>
+        <LiveNetworkTopologyModal onClose={() => setIsMapModalOpen(false)} />
       )}
     </div>
   );

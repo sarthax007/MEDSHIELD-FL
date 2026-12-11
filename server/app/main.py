@@ -28,9 +28,19 @@ from app.api.routers import (
 import os
 from fastapi.staticfiles import StaticFiles
 
-from app.db.session import get_db
+from app.db.session import get_db, SessionLocal
+from app.db.seed_dashboard import ensure_clean_dashboard_seed
 
 app = FastAPI(title="MedShield-FL Backend")
+
+
+@app.on_event("startup")
+def seed_dashboard_on_startup():
+    db = SessionLocal()
+    try:
+        ensure_clean_dashboard_seed(db)
+    finally:
+        db.close()
 
 os.makedirs("data/uploads", exist_ok=True)
 app.mount("/static/uploads", StaticFiles(directory="data/uploads"), name="uploads")

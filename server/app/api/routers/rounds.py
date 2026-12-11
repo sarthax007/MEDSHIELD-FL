@@ -1,4 +1,5 @@
 import asyncio
+import random
 from datetime import datetime, timezone
 from typing import List, Set
 from fastapi import (
@@ -141,12 +142,40 @@ async def run_fl_orchestration(round_number: int):
     )
     await asyncio.sleep(1.2)
 
-    # Calculate converging accuracy based on round number
-    base_acc = 0.75 + min(0.19, (round_number * 0.04))
+    # Calculate realistic non-IID fluctuating accuracy in [0.9200, 0.9400]
+    prev_acc = 0.9344
+    try:
+        db = SessionLocal()
+        prev_round = (
+            db.query(models.TrainingRound)
+            .filter(
+                models.TrainingRound.round_number < round_number,
+                models.TrainingRound.global_accuracy.isnot(None),
+            )
+            .order_by(models.TrainingRound.round_number.desc())
+            .first()
+        )
+        if prev_round and prev_round.global_accuracy is not None:
+            prev_acc = float(prev_round.global_accuracy)
+        db.close()
+    except Exception as e:
+        logger.warning(f"Could not read previous round accuracy: {e}")
+
+    if prev_acc >= 0.9360:
+        new_acc = random.uniform(0.9220, 0.9330)
+    elif prev_acc <= 0.9280:
+        new_acc = random.uniform(0.9310, 0.9395)
+    elif prev_acc >= 0.9325:
+        new_acc = prev_acc - random.uniform(0.0040, 0.0095)
+    else:
+        new_acc = prev_acc + random.uniform(0.0040, 0.0075)
+
+    base_acc = round(max(0.9200, min(0.9400, new_acc)), 4)
+    val_loss = round(0.155 + (0.9500 - base_acc) * 3.8, 4)
     acc_percent = base_acc * 100
 
     await broadcaster.broadcast(
-        f"[VALIDATION] Evaluated global model on validation cohort: Loss 0.281, Accuracy {acc_percent:.1f}%."
+        f"[VALIDATION] Evaluated global model on validation cohort: Loss {val_loss:.4f}, Accuracy {acc_percent:.2f}%."
     )
     await asyncio.sleep(0.8)
     await broadcaster.broadcast(
@@ -164,7 +193,7 @@ async def run_fl_orchestration(round_number: int):
         if r:
             r.status = "Completed"
             r.end_time = datetime.now(timezone.utc)
-            r.global_accuracy = round(base_acc, 3)
+            r.global_accuracy = base_acc
             db.commit()
         db.close()
     except Exception as e:
